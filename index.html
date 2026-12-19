@@ -495,25 +495,6 @@ tr:last-child td{border-bottom:none;}
 </div>
 
 <script>
-// ── FIREBASE CONFIG (project: investment-2d904, Belgium europe-west1) ──
-const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyAEdnHFDK-toy-YvHE2pyLs7mQ8pB32W64",
-  authDomain: "investment-2d904.firebaseapp.com",
-  databaseURL: "https://investment-2d904-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "investment-2d904",
-  storageBucket: "investment-2d904.firebasestorage.app",
-  messagingSenderId: "930571951725",
-  appId: "1:930571951725:web:844c420a4467bb27bea964"
-};
-</script>
-<script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getDatabase } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
-const app = initializeApp(FIREBASE_CONFIG);
-window.fbApp = app;
-window.fbDb = getDatabase(app);
-</script>
-<script>
 // ══════════════════════════════════════════
 // DATABASE
 // ══════════════════════════════════════════
@@ -536,8 +517,8 @@ const DEFAULT_PLANS = [
 // Data is stored in the cloud — all devices
 // share the same investors, messages, etc.
 // ══════════════════════════════════════════
-const FB = FIREBASE_CONFIG.databaseURL;
-const FB_READY = true;
+const FB = 'https://PASTE-YOUR-NEW-FIREBASE-URL-HERE.firebaseio.com';
+const FB_READY = FB.startsWith('https://') && !FB.includes('PASTE');
 
 async function fbGet(p){
   if(!FB_READY)return null;
