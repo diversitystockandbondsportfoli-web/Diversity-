@@ -517,8 +517,9 @@ const DEFAULT_PLANS = [
 // Data is stored in the cloud — all devices
 // share the same investors, messages, etc.
 // ══════════════════════════════════════════
-const FB = 'https://PASTE-YOUR-NEW-FIREBASE-URL-HERE.firebaseio.com';
+const FB = 'https://investment-27856-default-rtdb.firebaseio.com';
 const FB_READY = FB.startsWith('https://') && !FB.includes('PASTE');
+if(!FB_READY)console.warn('Firebase URL not set: data is saved only in this browser, so investors approved on another device cannot log in.');
 
 async function fbGet(p){
   if(!FB_READY)return null;
@@ -611,11 +612,30 @@ async function loadDB(){
 }
 
 async function saveDB(){
-  await Promise.all([
-    fbSet('users',DB.users),fbSet('investors',DB.investors),
-    fbSet('pendingUsers',DB.pendingUsers),fbSet('notifications',DB.notifications),
-    fbSet('messages',DB.messages),fbSet('processes',DB.processes)
-  ]);
+  // A logged-in investor's copy of users/pendingUsers can be out of date, so only the manager
+  // (or a password reset while logged out) writes them. This stops an investor's save from
+  // wiping accounts the manager approved a moment ago.
+  const canWriteAccounts=!currentUser||currentUser.role==='manager';
+  const jobs=[fbSet('investors',DB.investors),fbSet('notifications',DB.notifications),
+    fbSet('messages',DB.messages),fbSet('processes',DB.processes)];
+  if(canWriteAccounts)jobs.push(fbSet('users',DB.users),fbSet('pendingUsers',DB.pendingUsers));
+  await Promise.all(jobs);
+}
+
+// Pull the latest accounts from the server (so approvals made on the manager's device are seen right away)
+async function refreshAccounts(){
+  if(FB_READY){
+    const [users,investors,pending]=await Promise.all([fbGet('users'),fbGet('investors'),fbGet('pendingUsers')]);
+    if(users)DB.users=toArr(users);
+    if(investors)DB.investors=toArr(investors);
+    DB.pendingUsers=toArr(pending).filter(u=>u&&u.email&&u.name);
+    // keep built-in accounts intact
+    const mgr=DB.users.find(u=>u.role==='manager');
+    if(mgr){mgr.email='shammah488@gmail.com';mgr.pass='56781234';mgr.id='m1';}
+    else DB.users.push({id:'m1',email:'shammah488@gmail.com',pass:'56781234',role:'manager',name:'Portfolio Manager'});
+  } else {
+    try{const s=localStorage.getItem('dsbp_v7_fresh');if(s){const d=JSON.parse(s);if(d.users)DB.users=d.users;if(d.investors)DB.investors=d.investors;if(d.pendingUsers)DB.pendingUsers=d.pendingUsers;}}catch(e){}
+  }
 }
 
 // Fast partial saves
@@ -646,9 +666,10 @@ function startPolling(){
   }
   _poll=setInterval(async()=>{
     if(!currentUser)return;
-    const [investors,pending,notifs,msgs,plansRaw]=await Promise.all([
-      fbGet('investors'),fbGet('pendingUsers'),fbGet('notifications'),fbGet('messages'),fbGet('plans')
+    const [investors,pending,notifs,msgs,plansRaw,usersRaw]=await Promise.all([
+      fbGet('investors'),fbGet('pendingUsers'),fbGet('notifications'),fbGet('messages'),fbGet('plans'),fbGet('users')
     ]);
+    if(usersRaw){const u=toArr(usersRaw).filter(x=>x&&x.id&&x.email);if(u.length)DB.users=u;}
     if(plansRaw&&plansRaw.v)DB.plans=toArr(plansRaw.list).filter(p=>p&&p.id&&typeof p.name==='string');
     if(investors)DB.investors=toArr(investors).filter(i=>i&&i.id&&i.name&&i.email);
     if(pending){DB.pendingUsers=toArr(pending).filter(u=>u&&u.email&&u.name);if(FB_READY)fbSet('pendingUsers',DB.pendingUsers);}
@@ -1106,38 +1127,42 @@ function fpStep2Next(){
   if(!fpResolvedUser||fpResolvedUser.name.toLowerCase()!==name){err.textContent='Name does not match our records.';err.classList.remove('hidden');return;}
   err.classList.add('hidden');showFpStep(3);
 }
-function fpStep3Save(){
+async function fpStep3Save(){
   const newPass=document.getElementById('fpNewPass').value;
   const confirm=document.getElementById('fpConfirmPass').value;
   const err=document.getElementById('fpErr3');const ok=document.getElementById('fpOk3');
   err.classList.add('hidden');ok.classList.add('hidden');
   if(!newPass||newPass.length<6){err.textContent='Password must be at least 6 characters.';err.classList.remove('hidden');return;}
   if(newPass!==confirm){err.textContent='Passwords do not match.';err.classList.remove('hidden');return;}
+  await refreshAccounts();
   const u=DB.users.find(u=>u.id===fpResolvedUser.id);if(u)u.pass=newPass;
-  saveDB();ok.textContent='Password updated! You can now sign in.';ok.classList.remove('hidden');
+  await saveDB();ok.textContent='Password updated! You can now sign in.';ok.classList.remove('hidden');
   document.getElementById('fpNewPass').value='';document.getElementById('fpConfirmPass').value='';
   fpResolvedUser=null;setTimeout(()=>showLogin(),2000);
 }
-function doLogin(){
+async function doLogin(){
   const email=document.getElementById('loginEmail').value.trim().toLowerCase();
   const pass=document.getElementById('loginPass').value.trim();
   const err=document.getElementById('loginErr');
   err.classList.add('hidden');
+  // Always check against the latest server data, not what was loaded when the page opened
+  await refreshAccounts();
 
-  // Check pending — use lowercased email for comparison
-  const pending=(DB.pendingUsers||[]).find(u=>u.email&&u.email.toLowerCase()===email);
-  if(pending){
-    // If password also matches, give clearer message
-    err.textContent='Your account is pending manager approval. Please wait.';
-    err.classList.remove('hidden');return;
-  }
-
-  // Find approved user — compare emails lowercased, passwords exactly
+  // Find approved user first — compare emails lowercased, passwords exactly
   const user=DB.users.find(u=>
     u.email&&u.email.toLowerCase()===email &&
     u.pass===pass &&
     u.role===authMode
   );
+
+  // Only show "pending" if the person is NOT already an approved user
+  if(!user){
+    const pending=(DB.pendingUsers||[]).find(u=>u.email&&u.email.toLowerCase()===email);
+    if(pending){
+      err.textContent='Your account is pending manager approval. Please wait.';
+      err.classList.remove('hidden');return;
+    }
+  }
 
   if(!user){
     err.textContent='Invalid email or password.';
@@ -1168,6 +1193,7 @@ async function doRegister(){
   err.classList.add('hidden');ok.classList.add('hidden');
   if(!name||!email||!pass){err.textContent='All fields required.';err.classList.remove('hidden');return;}
   if(pass.length<6){err.textContent='Password must be at least 6 characters.';err.classList.remove('hidden');return;}
+  await refreshAccounts();
   const alreadyUser=DB.users.find(u=>u.email&&u.email.toLowerCase()===email);
   const alreadyPending=(DB.pendingUsers||[]).find(u=>u.email&&u.email.toLowerCase()===email);
   if(alreadyUser||alreadyPending){err.textContent='Email already registered.';err.classList.remove('hidden');return;}
@@ -1182,7 +1208,9 @@ async function doRegister(){
 }
 
 async function approveUser(id){
-  const u=DB.pendingUsers.find(p=>p.id===id);if(!u)return;
+  const keep=(DB.pendingUsers||[]).find(p=>p.id===id);
+  await refreshAccounts();
+  const u=(DB.pendingUsers||[]).find(p=>p.id===id)||keep;if(!u)return;
   const approvedEmail=u.email.toLowerCase();
   if(!DB.users.find(x=>x.id===u.id)){
     DB.users.push({id:u.id,email:approvedEmail,pass:u.pass,role:'investor',name:u.name});
